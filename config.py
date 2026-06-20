@@ -4,6 +4,12 @@ import os
 from pathlib import Path
 from dataclasses import dataclass
 
+try:
+    from dotenv import load_dotenv
+    load_dotenv(Path(__file__).with_name(".env"))
+except ImportError:
+    pass
+
 VIDEO_EXTENSIONS = frozenset({
     ".mkv", ".mp4", ".avi", ".mov", ".m4v", ".wmv",
     ".flv", ".ts", ".webm", ".mpg", ".mpeg", ".m2ts",
