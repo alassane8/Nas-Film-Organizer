@@ -1,4 +1,4 @@
-# 🎬 Nas-Film-Organizer
+# Nas-Film-Organizer
 
 Script Python qui **identifie automatiquement les films** déposés dans le
 dossier `media/Films` du NAS, récupère leur date de sortie via l'**API TMDB**
@@ -130,7 +130,7 @@ systemctl stop films-organizer
 systemctl disable films-organizer
 ```
 
-> ⚠️ Le service ne recharge pas le code tout seul : après un `git pull` ou une
+> Le service ne recharge pas le code tout seul : après un `git pull` ou une
 > édition, faire `systemctl restart films-organizer`.
 
 ## Configuration (variables d'environnement / .env)
