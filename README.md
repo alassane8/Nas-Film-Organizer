@@ -1,4 +1,4 @@
-# 🎬 Films Organizer — NAS
+# 🎬 Nas-Film-Organizer
 
 Script Python qui **identifie automatiquement les films** déposés dans le
 dossier `media/Films` du NAS, récupère leur date de sortie via l'**API TMDB**
@@ -12,10 +12,6 @@ Fast.and.Furious.2009.1080p.BluRay.x264.mkv
 Films/Fast & Furious (2009)/Fast & Furious (2009).mkv
 ```
 
-C'est l'adaptation au NAS (Linux/EXT4) du projet **Organizer** : même
-principe (traitement de l'existant au démarrage, puis veille + surveillance via
-`watchdog`), mais orienté films + appel API + dataclass.
-
 ## Fonctionnement
 
 1. Au démarrage, le script traite tous les films déjà présents à la racine de `Films/`.
@@ -23,62 +19,128 @@ principe (traitement de l'existant au démarrage, puis veille + surveillance via
 3. Dès qu'un **nouveau fichier** apparaît, il attend la fin de la copie
    (les films font plusieurs Go), interroge TMDB, puis range le film.
 
-Chaque film identifié est enregistré dans une **dataclass `Movie`** :
+Chaque film identifié est représenté par une **dataclass `Movie`**
+(`id`, `name`, `release_date`, `created_at`, `updated_at`) et conservé dans un
+catalogue JSON, ce qui évite les doublons d'un lancement à l'autre.
 
-| Champ          | Description                          |
-|----------------|--------------------------------------|
-| `id`           | identifiant TMDB                     |
-| `name`         | titre officiel                       |
-| `release_date` | date de sortie                       |
-| `created_at`   | première identification              |
-| `updated_at`   | dernière mise à jour                 |
+## Architecture (hexagonale)
 
-Les films traités sont conservés dans un catalogue JSON (`appdata`), ce qui
-évite les doublons et donne du sens à `created_at` / `updated_at`.
+Les dépendances pointent toujours vers le centre : le domaine ne dépend de rien,
+le service ne dépend que des interfaces (`ports`), les `adapters` implémentent
+ces interfaces.
 
-## Installation
-
-```bash
-pip install -r requirements.txt
+```
+Nas-Film-Organizer/
+├── domain/       # cœur métier pur : movie.py, filename.py
+├── ports/        # interfaces : metadata_provider, film_storage, movie_repository
+├── adapters/     # implémentations : tmdb_provider, filesystem_storage,
+│                 #                    json_catalog, watcher
+├── application/  # organizer_service.py (orchestration)
+├── config.py     # réglages (lit le .env)
+├── composition.py# branchement des adapters dans le service
+└── main.py       # point d'entrée
 ```
 
-### Clé API TMDB
+## Installation (Debian / OpenMediaVault)
+
+### 1. Dépendances
+
+Sur le NAS (Debian), installer les paquets via `apt` :
+
+```bash
+apt update
+apt install -y python3-requests python3-watchdog python3-dotenv
+```
+
+### 2. Clé API TMDB
 
 Créer un compte gratuit sur [themoviedb.org](https://www.themoviedb.org/),
-puis générer une clé API (v3) dans les réglages du compte. La clé se passe par
-variable d'environnement — **jamais en dur dans le code** :
+puis : **Settings → API → Request an API Key → Developer**. Copier la valeur
+**« API Key (v3) »**.
+
+### 3. Configuration (.env)
+
+Copier le modèle puis remplir les valeurs :
 
 ```bash
-export TMDB_API_KEY="votre_cle"
-export FILMS_FOLDER="/srv/dev-disk-by-uuid-XXXX/media/Films"
+cp .env.template .env
+nano .env
 ```
 
-### Lancer
+Au minimum :
 
-```bash
-python3 code/main.py
+```
+TMDB_API_KEY=ta_cle_de_32_caracteres
+FILMS_FOLDER=/srv/dev-disk-by-uuid-XXXX/media/Films
 ```
 
-### Lancer en continu sur le NAS (systemd)
+> Le `.env` contient un secret : il ne doit **jamais** être committé
+> (il est dans `.gitignore`). Seul `.env.template` est versionné.
 
-L'équivalent du `launcher.bat`/`shell:startup` de Windows est un service
-systemd. Voir les instructions en tête de `films-organizer.service`.
+### 4. Test manuel
 
 ```bash
-sudo cp films-organizer.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now films-organizer
+python3 main.py
+```
+
+Le script doit traiter l'existant puis se figer sur
+« En veille — surveillance de … ». `Ctrl+C` pour l'arrêter.
+
+## Lancer en continu (service systemd)
+
+L'équivalent NAS du « démarrage automatique » de Windows. À faire **une seule
+fois** : ensuite le service démarre au boot et redémarre tout seul s'il plante.
+
+Créer le fichier `/etc/systemd/system/films-organizer.service` :
+
+```ini
+[Unit]
+Description=Organiseur automatique des films (TMDB) pour le NAS
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/chemin/vers/Nas-Film-Organizer
+EnvironmentFile=/chemin/vers/Nas-Film-Organizer/.env
+ExecStart=/usr/bin/python3 main.py
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Puis activer :
+
+```bash
+systemctl daemon-reload
+systemctl enable --now films-organizer
+```
+
+## Commandes utiles
+
+```bash
+systemctl status films-organizer
 journalctl -u films-organizer -f
+journalctl -u films-organizer -n 50
+
+systemctl restart films-organizer
+systemctl stop films-organizer
+systemctl disable films-organizer
 ```
 
-## Configuration (variables d'environnement)
+> ⚠️ Le service ne recharge pas le code tout seul : après un `git pull` ou une
+> édition, faire `systemctl restart films-organizer`.
 
-| Variable        | Défaut                                        | Rôle                              |
-|-----------------|-----------------------------------------------|-----------------------------------|
-| `TMDB_API_KEY`  | *(vide)*                                      | Clé API TMDB (obligatoire)        |
-| `FILMS_FOLDER`  | `/srv/dev-disk-by-uuid-XXXX/media/Films`      | Dossier des films                 |
-| `TMDB_LANGUAGE` | `fr-FR`                                        | Langue des métadonnées            |
-| `CATALOG_FILE`  | `<parent de FILMS_FOLDER>/films_catalog.json` | Catalogue des films traités       |
+## Configuration (variables d'environnement / .env)
+
+| Variable        | Défaut                                        | Rôle                          |
+|-----------------|-----------------------------------------------|-------------------------------|
+| `TMDB_API_KEY`  | *(vide)*                                      | Clé API TMDB (obligatoire)    |
+| `FILMS_FOLDER`  | `/srv/dev-disk-by-uuid-XXXX/media/Films`      | Dossier des films             |
+| `TMDB_LANGUAGE` | `fr-FR`                                        | Langue des métadonnées        |
+| `CATALOG_FILE`  | `<parent de FILMS_FOLDER>/films_catalog.json` | Catalogue des films traités   |
 
 ## Limites connues
 
@@ -86,5 +148,5 @@ journalctl -u films-organizer -f
   donner une mauvaise correspondance. Le 1er résultat TMDB est retenu.
 - Si un film n'est pas identifié, le fichier est **laissé en place** (rien n'est
   supprimé).
-- Pensez au `.gitignore` : ne committez jamais la clé API ni le fichier
-  `.service` contenant la vraie clé.
+- Seuls les fichiers à la racine de `Films/` sont traités ; les sous-dossiers
+  déjà rangés ne sont pas touchés.
